@@ -1,0 +1,467 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[polish]{babel}
+\usepackage{geometry}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{hyperref}
+
+\geometry{margin=1.5cm, top=1.4cm, bottom=1.5cm}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+\renewcommand{\arraystretch}{1.12}
+\setlist{itemsep=1pt, topsep=2pt, parsep=0pt, leftmargin=14pt}
+\sloppy
+
+\titlespacing*{\section}{0pt}{8pt}{3pt}
+\titlespacing*{\subsection}{0pt}{6pt}{2pt}
+\captionsetup{font=footnotesize, labelfont=bf, skip=3pt}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    citecolor=blue!60!black,
+    urlcolor=blue!60!black,
+    pdftitle={System automatycznej kontroli jakości odlewów -- Raport ML & XAI},
+    pdfauthor={Dawid Chudzicki 272715, Piotr Szczerbiak 294722}
+}
+
+\begin{document}
+
+\begin{center}
+    {\LARGE \textbf{System automatycznej kontroli jakości odlewów}}\\[3pt]
+    {\normalsize Raport końcowy z realizacji projektu uczenia maszynowego: metodyka, ewaluacja, analiza XAI i wdrożenie}\\[3pt]
+    {\small \textbf{Dawid Chudzicki 272715, Piotr Szczerbiak 294722}}
+\end{center}
+\vspace{-4pt}
+\noindent\rule{\textwidth}{0.4pt}
+
+% ============================================================================
+\section{Sformułowanie problemu, zbiór danych i kryteria inżynierskie}
+% ============================================================================
+
+\begin{itemize}
+  \item \textbf{Cel projektu:} Opracowanie systemu wizyjnego (\emph{Automated Optical Inspection}, AOI) do binarnej klasyfikacji zdjęć wirników pomp zatapialnych jako \textbf{poprawnych (\texttt{ok\_front}, klasa $0$)} lub \textbf{wadliwych (\texttt{def\_front}, klasa $1$)} \cite{gupta2023, bolla2022}.
+  \item \textbf{Priorytet przemysłowy:} W kontroli przemysłowej krytyczny jest błąd \emph{False Negative} ($\mathrm{FN}$ -- przepuszczenie pękniętego odlewu do montażu), dlatego główną metryką jest czułość ($\mathrm{Recall} \ge 0{,}98$) przy ograniczeniu fałszywych alarmów ($\mathrm{Precision} \ge 0{,}90$) i czasie inferencji $\le 100\text{ ms}$ na CPU:
+\end{itemize}
+\begin{equation}
+  \mathrm{Recall} = \frac{TP}{TP + FN}, \qquad
+  \mathrm{Precision} = \frac{TP}{TP + FP}, \qquad
+  F_\beta = \frac{(1 + \beta^2) \cdot \mathrm{Precision} \cdot \mathrm{Recall}}{\beta^2 \cdot \mathrm{Precision} + \mathrm{Recall}}.
+\end{equation}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\begin{minipage}[t]{0.48\textwidth}
+\centering
+\textbf{Tabela 1a:} Charakterystyka i audyt zbioru danych (EDA) \cite{shashwat2020}.\\[2pt]
+\begin{tabularx}{\textwidth}{@{}l X@{}}
+\toprule
+\textbf{Parametr zbioru} & \textbf{Wartość zweryfikowana w EDA} \\
+\midrule
+Źródło danych & Pilot Technocast (Rajkot, Indie) \cite{shashwat2020} \\
+Obiekt inspekcji & Wirnik pompy zatapialnej (widok z góry) \\
+Liczebność całkowita & $6000$ obrazów JPEG ($0$ uszkodzonych) \\
+Rozkład klas & $3000$ \texttt{ok\_front} ($50\%$) / $3000$ \texttt{def\_front} ($50\%$) \\
+Format i wymiary & $300 \times 300\text{ px}$, tryb RGB (skala szarości) \\
+Jasność pikseli & zakres $[0, 255]$, średnia $\mu = 144{,}55$ \\
+Duplikaty MD5 / dHash & $0$ dokładnych MD5 / $270$ grup bliskich dHash \\
+Podział produkcyjny & $70\%$ train ($4200$), $10\%$ val ($600$), $20\%$ test ($1200$) \\
+\bottomrule
+\end{tabularx}
+\end{minipage}
+\hfill
+\begin{minipage}[t]{0.49\textwidth}
+\centering
+\textbf{Tabela 1b:} Inżynierskie kryteria sukcesu i ryzyka projektowe.\\[2pt]
+\begin{tabularx}{\textwidth}{@{}l c X@{}}
+\toprule
+\textbf{Kryterium / Ryzyko} & \textbf{Cel} & \textbf{Zastosowane rozwiązanie} \\
+\midrule
+\textbf{Recall (wada)} & $\ge 0{,}98$ & Strojenie progu $\tau^*$ miarą $F_2$-score \\
+\textbf{Precision (wada)} & $\ge 0{,}90$ & Transfer learning (ImageNet) \\
+\textbf{Czas inferencji CPU} & $\le 100\text{ ms}$ & Architektury lekkie, pomiar $P_{95}$ \\
+\textbf{Macierz pomyłek} & $\mathrm{FN} \to 0$ & Pełna ewaluacja na $1200$ próbkach \\
+Wyciek danych & Brak & Kontrola MD5/dHash, zamrożony split \\
+Przeuczenie sieci & Brak & Augmentacja, BatchNorm, Dropout 0,3 \\
+Niska interpretowalność & XAI & Mapy Grad-CAM, Saliency, filtry AOI \\
+Walidacja statystyczna & $\alpha = 0{,}05$ & Protokół $5 \times 2$ CV (test Diettericha) \\
+\bottomrule
+\end{tabularx}
+\end{minipage}
+\end{table}
+
+% ============================================================================
+\section{Eksploracyjna analiza danych (EDA)}
+% ============================================================================
+
+\begin{itemize}
+  \item \textbf{Balans klas i brak duplikatów binarnych:} Audyt w module \texttt{ml/src/eda.py} potwierdził idealny balans klas ($1{,}00 : 1$) i brak fizycznych duplikatów plików (MD5).
+  \item \textbf{Kontrola duplikatów percepcyjnych (\emph{dHash}):} Wykrycie $270$ grup zbliżonych percepcyjnie obrazów (64-bitowy hasz gradientowy \emph{dHash} na siatce $9 \times 8\text{ px}$) uzasadniło ścisłą izolację zbioru walidacyjnego ($600$ szt.) i testowego ($1200$ szt.) przed treningiem.
+  \item \textbf{Przestrzenny rozkład wariancji uszkodzeń:} Analiza mapy odchylenia standardowego jasności $\sigma(x,y)$ (Rysunek~\ref{fig:eda_all}c) ujawnia, że wariancja uszkodzeń (niedolewów, pęcherzy gazowych i wykruszeń) koncentruje się na zewnętrznym pierścieniu obwodowym oraz krawędzi otworu centralnego wirnika.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.27\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{ml/reports/figures/eda_class_distribution.png}
+    \caption{Rozkład klas (50\% / 50\%).}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.34\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{ml/reports/figures/eda_pixel_intensity.png}
+    \caption{Rozkład jasności pikseli $[0\text{--}255]$.}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.36\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{ml/reports/figures/eda_mean_std_images.png}
+    \caption{Średni obraz $\mu(x,y)$ i wariancja $\sigma(x,y)$.}
+\end{subfigure}
+
+\vspace{3pt}
+
+\begin{subfigure}[b]{0.96\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{ml/reports/figures/eda_samples_grid.png}
+    \caption{Przykładowe odlewy poprawne (\texttt{ok\_front}, górny wiersz) oraz wadliwe (\texttt{def\_front}: pory gazowe, pęknięcia, niedolewy -- dolny wiersz).}
+\end{subfigure}
+\caption{Zestawienie wizualizacji eksploracyjnej analizy danych (EDA) dla zbioru $6000$ odlewów wirników.}
+\label{fig:eda_all}
+\end{figure}
+
+% ============================================================================
+\section{Metodyka ML, architektury sieci i przebieg procesu uczenia}
+% ============================================================================
+
+\begin{itemize}
+  \item \textbf{Potok augmentacji treningowej (\texttt{ml/src/dataset.py}):} ze względu na symetrię osiową wirnika zastosowano transformacje zachowujące poprawność fizyczną detalu:
+  \begin{itemize}
+    \item odbicia losowe: \texttt{RandomHorizontalFlip(0.5)}, \texttt{RandomVerticalFlip(0.5)},
+    \item obroty i perturbacje oświetlenia: \texttt{RandomRotation($\pm 15^\circ$)}, \texttt{ColorJitter(0.1, 0.1)},
+    \item normalizacja kanałowa ImageNet ($\mu = [0{,}485; 0{,}456; 0{,}406]$, $\sigma = [0{,}229; 0{,}224; 0{,}225]$).
+  \end{itemize}
+  \item \textbf{Konfiguracja optymalizacji (\texttt{ml/src/train\_eval.py}):}
+  \begin{itemize}
+    \item funkcja straty \texttt{BCEWithLogitsLoss}, optymalizator \textbf{AdamW} ($\text{lr}=10^{-4}$, $\text{weight\_decay}=10^{-4}$),
+    \item kosinusowy harmonogram \textbf{CosineAnnealingLR} ($T_{\max}=10$, $\eta_{\min}=10^{-6}$), $\text{batch\_size}=64$, automatyczna mieszana precyzja (\texttt{GradScaler}),
+    \item wybór wag najlepszej epoki na podstawie walidacyjnego wskaźnika $S = F_1^{\mathrm{val}} + \mathrm{Recall}^{\mathrm{val}}$.
+  \end{itemize}
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l l l c c l@{}}
+\toprule
+\textbf{Model} & \textbf{Typ podejścia} & \textbf{Struktura ekstraktora cech i głowicy klasyfikującej} & \textbf{Parametry} & \textbf{Rozmiar} & \textbf{Główna zaleta inżynierska} \\
+\midrule
+\textbf{Custom CNN} & Od podstaw (\emph{Baseline}) & $4 \times [\text{Conv}_{3\times 3} \to \text{BN} \to \text{ReLU} \to \text{MaxPool}_{2\times 2}]$ ($32 \to 256$), \texttt{AdaptiveAvgPool(1,1)}, $\text{FC}(256 \to 128 \to 1)$, Dropout 0,3 & $422\,177$ & \textbf{1,62 MB} & Najniższa latencja CPU ($34{,}5\text{ ms}$) \\
+\textbf{ResNet18} & Transfer Learning \cite{gupta2023} & 4 bloki rezydualne ze skrótami $\mathbf{y}=\mathcal{F}(\mathbf{x})+\mathbf{x}$ (wagi ImageNet-1K), głowica: $\text{Dropout}(0{,}3) \to \text{Linear}(512 \to 1)$ & $11\,177\,025$ & 42,67 MB & Najwyższa precyzja ($99{,}50\%$, $\text{FP}=3$) \\
+\textbf{MobileNetV2} & Transfer Learning \cite{bolla2022} & Bloki \emph{Inverted Residuals} i konwolucje rozdzielcze \emph{Depthwise Separable}, głowica: $\text{Dropout}(0{,}3) \to \text{Linear}(1280 \to 1)$ & $2\,225\,153$ & 8,62 MB & Optimum \emph{Edge AI} ($5\times$ lżejszy od ResNet) \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Porównanie strukturalne trzech zaimplementowanych architektur sieci konwolucyjnych (\texttt{ml/src/models.py}).}
+\label{tab:models_arch}
+\end{table}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}c | cccc | cccc | cccc@{}}
+\toprule
+ & \multicolumn{4}{c|}{\textbf{Custom CNN (uczenie od podstaw)}} & \multicolumn{4}{c|}{\textbf{ResNet18 (Transfer Learning -- ImageNet)}} & \multicolumn{4}{c}{\textbf{MobileNetV2 (Transfer Learning -- ImageNet)}} \\
+\textbf{Epoka} & $\mathcal{L}_{\text{train}}$ & $\mathcal{L}_{\text{val}}$ & $\text{Recall}_{\text{val}}$ & $F_{1,\text{val}}$ & $\mathcal{L}_{\text{train}}$ & $\mathcal{L}_{\text{val}}$ & $\text{Recall}_{\text{val}}$ & $F_{1,\text{val}}$ & $\mathcal{L}_{\text{train}}$ & $\mathcal{L}_{\text{val}}$ & $\text{Recall}_{\text{val}}$ & $F_{1,\text{val}}$ \\
+\midrule
+1  & 0,4743 & 0,3447 & 0,9150 & 0,9321 & 0,0958 & 0,0077 & 0,9950 & 0,9975 & 0,3501 & 0,1017 & 0,9267 & 0,9619 \\
+2  & 0,2814 & 0,3867 & 0,5450 & 0,7055 & 0,0199 & 0,0074 & 0,9983 & 0,9975 & 0,0408 & 0,0197 & 0,9933 & 0,9967 \\
+3  & 0,1885 & 0,2506 & 0,9983 & 0,9076 & 0,0183 & 0,0548 & 0,9600 & 0,9796 & 0,0229 & 0,0175 & 0,9983 & 0,9975 \\
+4  & 0,1363 & 0,2931 & 0,9983 & 0,8539 & 0,0159 & 0,0046 & 0,9983 & 0,9992 & 0,0193 & 0,0104 & 0,9967 & 0,9983 \\
+5  & 0,1134 & 0,1082 & 0,9650 & 0,9805 & 0,0101 & 0,0107 & 0,9983 & 0,9958 & 0,0134 & 0,0076 & 0,9983 & 0,9992 \\
+6  & 0,1000 & 0,1000 & 0,9783 & 0,9890 & 0,0110 & 0,0046 & 0,9983 & 0,9992 & 0,0113 & 0,0089 & 0,9967 & 0,9983 \\
+7  & 0,0783 & 0,0741 & 0,9967 & 0,9925 & 0,0100 & \textbf{0,0042} & \textbf{0,9983} & \textbf{0,9992} & 0,0128 & 0,0070 & 0,9967 & 0,9983 \\
+8  & 0,0737 & 0,0610 & 0,9883 & 0,9941 & 0,0087 & 0,0061 & 0,9983 & 0,9992 & 0,0115 & 0,0065 & 0,9983 & 0,9992 \\
+9  & 0,0724 & 0,0494 & 0,9950 & 0,9975 & 0,0094 & 0,0048 & 0,9983 & 0,9992 & 0,0111 & \textbf{0,0056} & \textbf{0,9983} & \textbf{0,9992} \\
+10 & \textbf{0,0673} & \textbf{0,0493} & \textbf{0,9950} & \textbf{0,9975} & 0,0089 & 0,0045 & 0,9983 & 0,9992 & 0,0114 & 0,0065 & 0,9967 & 0,9983 \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Przebieg uczenia (10 epok) na zbiorze treningowym ($4200$ szt.) i walidacyjnym ($600$ szt.) przy progu domyślnym $\tau = 0{,}50$. Modele z Transfer Learningiem osiągają zbieżność już w 2.~epoce ($\mathcal{L}_{\text{val}} < 0{,}02$), podczas gdy Custom CNN stabilizuje się po 7.~epoce.}
+\label{tab:training_history}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\textwidth]{ml/reports/figures/training_curves.png}
+\caption{Dynamika zbieżności funkcji straty BCE oraz czułości i precyzji walidacyjnej w kolejnych epokach treningu.}
+\label{fig:training_curves}
+\end{figure}
+
+% ============================================================================
+\section{Walidacja statystyczna \texorpdfstring{$5 \times 2$}{5x2} CV oraz ewaluacja testowa i strojenie progu \texorpdfstring{$\tau^*$}{tau*}}
+% ============================================================================
+
+\begin{itemize}
+  \item \textbf{Walidacja krzyżowa $5 \times 2$ CV i testy hipotez (\texttt{ml/src/cross\_validation\_5x2.py}, \texttt{statistical\_tests.py}):}
+  \begin{itemize}
+    \item Zastosowano 5 powtórzeń 2-krotnego podziału stratyfikowanego ($50\%$ train / $50\%$ test z wewnętrznym $10\%$ podzbiorem walidacyjnym) oraz sparowany test $t$-Studenta w wariancie Diettericha ($df=5$) i korektę wariancji Nadeau-Bengio ($df=9$, $\alpha = 0{,}05$):
+    \begin{equation}
+      t_{\mathrm{Dietterich}} = \frac{p_1^{(1)}}{\sqrt{\frac{1}{5} \sum_{i=1}^{5} s_i^2}} \sim t(5), \qquad
+      t_{\mathrm{NB}} = \frac{\bar{d}}{\sqrt{\left(\frac{1}{n} + \frac{n_{\mathrm{test}}}{n_{\mathrm{train}}}\right) s_d^2}} \sim t(9).
+    \end{equation}
+    \item Analiza wykazała wysoką powtarzalność i brak istotnej różnicy w czułości pomiędzy ResNet18 a MobileNetV2 ($p > 0{,}05$), oraz statystycznie istotną przewagę szybkości zbieżności i precyzji modeli pretrenowanych nad siecią uczoną od zera przy małej liczbie epok.
+  \end{itemize}
+  \item \textbf{Kalibracja progu decyzyjnego $\tau^*$ pod reżim \emph{Zero-Defect} (\texttt{ml/src/threshold\_tuning.py}):}
+  \begin{itemize}
+    \item Przy domyślnym progu $\tau = 0{,}50$ sieci dopuszczają pojedyncze błędy krytyczne ($\mathrm{FN}=3$ dla Custom CNN, $\mathrm{FN}=1$ dla ResNet18 i MobileNetV2).
+    \item Strojenie progu przeprowadzono \textbf{wyłącznie na zbiorze walidacyjnym ($600$ szt.)}, maksymalizując miarę $F_2$-score przy więzach $\mathrm{Recall} \ge 0{,}98$ i $\mathrm{Precision} \ge 0{,}90$.
+    \item Wyznaczone progi ($\tau^* = 0{,}1971$ dla ResNet18, $\tau^* = 0{,}0986$ dla MobileNetV2, $\tau^* = 0{,}1577$ dla Custom CNN) zamrożono i zaaplikowano na zbiorze testowym ($1200$ szt.), redukując liczbę błędów $\mathrm{FN}$ do \textbf{zera} we wszystkich modelach (Tabela~\ref{tab:default_vs_tuned}).
+  \end{itemize}
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l c | ccc | ccc@{}}
+\toprule
+ & & \multicolumn{3}{c|}{\textbf{Wyniki przed strojeniem (próg domyślny $\tau = 0{,}500$)}} & \multicolumn{3}{c}{\textbf{Wyniki po strojeniu na walidacji (próg $\tau = \tau^*$)}} \\
+\textbf{Metryka ewaluacyjna (Zbiór testowy $N=1200$)} & \textbf{Cel inżynierski} & \textbf{Custom CNN} & \textbf{ResNet18} & \textbf{MobileNetV2} & \textbf{Custom CNN} & \textbf{ResNet18} & \textbf{MobileNetV2} \\
+\midrule
+Zastosowany próg decyzyjny $\tau$ & kalibracja na Val & $0{,}5000$ & $0{,}5000$ & $0{,}5000$ & $0{,}1577$ & $0{,}1971$ & $0{,}0986$ \\
+\textbf{Recall -- czułość dla klasy WADA} & \textbf{$\ge 0{,}9800$} & $0{,}9950$ & $0{,}9983$ & $0{,}9983$ & \textcolor{green!50!black}{\textbf{1,0000}} & \textcolor{green!50!black}{\textbf{1,0000}} & \textcolor{green!50!black}{\textbf{1,0000}} \\
+\textbf{Precision -- precyzja dla klasy WADA} & \textbf{$\ge 0{,}9000$} & $1{,}0000$ & $1{,}0000$ & $1{,}0000$ & \textbf{0,9772} & \textcolor{green!50!black}{\textbf{0,9950}} & \textbf{0,9820} \\
+\textbf{F1-Score} (średnia harmoniczna) & wysoka & $0{,}9975$ & $0{,}9992$ & $0{,}9992$ & $0{,}9885$ & \textbf{0,9975} & $0{,}9909$ \\
+\textbf{F2-Score} (dwukrotna waga dla Recall) & maksymalizowana & $0{,}9960$ & $0{,}9987$ & $0{,}9987$ & $0{,}9954$ & \textbf{0,9990} & $0{,}9963$ \\
+\textbf{Accuracy} (ogólna dokładność) & raportowana & $0{,}9975$ & $0{,}9992$ & $0{,}9992$ & $0{,}9883$ & \textbf{0,9975} & $0{,}9908$ \\
+\textbf{Specificity} (czułość dla klasy OK) & raportowana & $1{,}0000$ & $1{,}0000$ & $1{,}0000$ & $0{,}9767$ & \textbf{0,9950} & $0{,}9817$ \\
+\textbf{ROC-AUC / PR-AUC} & $\to 1{,}0000$ & $0{,}99994$ & $0{,}99999$ & $0{,}99998$ & $0{,}99994$ & \textbf{0,99999} & $0{,}99998$ \\
+\midrule
+\textbf{False Negatives (FN -- wady przeoczone)} & \textbf{0 (Zero-Defect)} & \textcolor{red!70!black}{\textbf{3}} & \textcolor{red!70!black}{\textbf{1}} & \textcolor{red!70!black}{\textbf{1}} & \textcolor{green!50!black}{\textbf{0}} & \textcolor{green!50!black}{\textbf{0}} & \textcolor{green!50!black}{\textbf{0}} \\
+\textbf{False Positives (FP -- fałszywe alarmy)} & minimalizacja & $0$ & $0$ & $0$ & $14$ & \textbf{3} & $11$ \\
+True Positives (TP) / True Negatives (TN) & $600$ / $600$ & $597$ / $600$ & $599$ / $600$ & $599$ / $600$ & $600$ / $586$ & \textbf{600 / 597} & $600$ / $589$ \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Porównanie metryk na niezależnym zbiorze testowym ($1200$ obrazów: $600$ OK, $600$ DEF) przed i po kalibracji progu $\tau^*$.}
+\label{tab:default_vs_tuned}
+\end{table}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l c c c c c c c c@{}}
+\toprule
+\textbf{Architektura} & \textbf{Liczba parametrów} & \textbf{Rozmiar wag} & \textbf{Średnia CPU} & \textbf{Odch. std.} & \textbf{Mediana CPU} & \textbf{Percentyl $P_{95}$} & \textbf{Przepustowość} & \textbf{Cel $\le 100$ ms} \\
+\midrule
+\textbf{Custom CNN} & $422\,177$ & \textbf{1,62 MB} & \textbf{34,45 ms} & $\pm 1{,}14$ ms & $34{,}30$ ms & \textbf{36,81 ms} & $\sim 29{,}0$ obr./s & \textcolor{green!50!black}{\textbf{SPEŁNIONY}} \\
+\textbf{MobileNetV2} & $2\,225\,153$ & 8,62 MB & 59,22 ms & $\pm 7{,}65$ ms & $58{,}67$ ms & 66,49 ms & $\sim 16{,}9$ obr./s & \textcolor{green!50!black}{\textbf{SPEŁNIONY}} \\
+\textbf{ResNet18} & $11\,177\,025$ & 42,67 MB & 62,52 ms & $\pm 6{,}17$ ms & $61{,}00$ ms & 75,97 ms & $\sim 16{,}0$ obr./s & \textcolor{green!50!black}{\textbf{SPEŁNIONY}} \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Benchmark opóźnień inferencji pojedynczego odlewu ($\text{batch}=1$, $300 \times 300\text{ px}$) na procesorze CPU (100 iteracji po rozgrzewce).}
+\label{tab:latency_benchmark}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.32\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{ml/reports/figures/threshold_tuning_resnet18.png}
+    \caption{ResNet18 ($\tau^* = 0{,}197$).}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.32\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{ml/reports/figures/threshold_tuning_mobilenet_v2.png}
+    \caption{MobileNetV2 ($\tau^* = 0{,}099$).}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.32\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{ml/reports/figures/threshold_tuning_cnn.png}
+    \caption{Custom CNN ($\tau^* = 0{,}158$).}
+\end{subfigure}
+\caption{Kalibracja progów decyzyjnych $\tau^*$ na zbiorze walidacyjnym pod cel $\mathrm{Recall} \ge 0{,}98$ oraz $\mathrm{Precision} \ge 0{,}90$.}
+\label{fig:threshold_tuning}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.49\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{ml/reports/figures/test_roc_pr_curves.png}
+    \caption{Krzywe ROC oraz Precision-Recall ($\text{AUC} > 0{,}9999$).}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.49\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{ml/reports/figures/test_confusion_matrices.png}
+    \caption{Macierze pomyłek dla progów $\tau^*$ ($\mathrm{FN} = 0$ dla wszystkich sieci).}
+\end{subfigure}
+\caption{Ewaluacja dyskryminacyjna i macierze pomyłek na niezależnym zbiorze testowym ($1200$ próbek).}
+\label{fig:roc_cm}
+\end{figure}
+
+% ============================================================================
+\section{Wyjaśnialna sztuczna inteligencja (XAI) i analiza błędów (FN vs FP)}
+% ============================================================================
+
+Aby otworzyć „czarną skrzynkę” sieci głębokich i zweryfikować, czy modele podejmują decyzję na podstawie rzeczywistych defektów odlewniczych, zaimplementowano w skrypcie \texttt{ml/generate\_xai.py} dwie komplementarne metody gradientowe XAI (Rysunki~\ref{fig:xai_gradcam} i~\ref{fig:xai_saliency}):
+\begin{enumerate}
+  \item \textbf{Grad-CAM (\emph{Gradient-weighted Class Activation Mapping}):} wyznacza mapę cieplną aktywacji ostatniej warstwy konwolucyjnej (\texttt{layer4} w ResNet18, \texttt{features} w MobileNetV2 i Custom CNN) ważoną uśrednionym przestrzennie gradientem logitu klasy wadliwej $z$:
+  \begin{equation}
+    \alpha_k = \frac{1}{H \cdot W} \sum_{u=1}^{H} \sum_{v=1}^{W} \frac{\partial z}{\partial A_{u,v}^k}, \qquad
+    L_{\mathrm{Grad\text{-}CAM}}(u, v) = \mathrm{ReLU}\!\left( \sum_{k} \alpha_k A_{u,v}^k \right).
+  \end{equation}
+  \item \textbf{Gradientowe mapy wrażliwości pikseli (\emph{Vanilla Saliency Maps}):} obliczają maksymalny moduł gradientu logitu wyjściowego względem poszczególnych pikseli obrazu wejściowego $S(x,y) = \max_{c \in \{R,G,B\}} \left| \frac{\partial z}{\partial I_c(x,y)} \right|$.
+\end{enumerate}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{ml/reports/figures/xai_gradcam_defects.png}
+\caption{\textbf{Analiza XAI (Grad-CAM):} Porównanie obszarów skupienia uwagi trzech wytrenowanych modeli na wadliwych wirnikach testowych. W wierszu 1 (\texttt{cast\_def\_0\_8499.jpeg}) i wierszu 3 (\texttt{cast\_def\_0\_5597.jpeg}) wszystkie trzy architektury precyzyjnie lokalizują pojedyncze pory gazowe (\emph{pinholes}) na kołnierzu oraz zadziory krawędziowe.}
+\label{fig:xai_gradcam}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{ml/reports/figures/xai_saliency_and_fp.png}
+\caption{\textbf{Zestawienie XAI (Grad-CAM + Saliency Map):} Porównanie odlewu wadliwego (TP -- silna, skupiona aktywacja na skazie), odlewu poprawnego (TN -- brak aktywacji w Grad-CAM, $P(\text{Wada}) = 0{,}0000$) oraz fałszywego alarmu (FP, \texttt{cast\_ok\_0\_5965.jpeg}), gdzie mapy Grad-CAM ujawniają, że przyczyną zawyżenia $P(\text{Wada})$ do $0{,}3292$ (ResNet18) i $0{,}1053$ (MobileNetV2) jest ostry cień na wewnętrznej krawędzi otworu centralnego.}
+\label{fig:xai_saliency}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.32\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{ml/reports/error_analysis/error_fp_resnet18.png}
+    \caption{ResNet18 (wszystkie $3$ przypadki FP).}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.33\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{ml/reports/error_analysis/error_fp_mobilenet_v2.png}
+    \caption{MobileNetV2 (przykłady z $11$ FP).}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.33\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{ml/reports/error_analysis/error_fp_cnn.png}
+    \caption{Custom CNN (przykłady z $14$ FP).}
+\end{subfigure}
+\caption{Przegląd jedynych błędów klasyfikacji na zbiorze testowym (\emph{False Positives} przy $\mathrm{FN}=0$) wywołanych przez refleksy świetlne i chropowatość powierzchni.}
+\label{fig:fp_errors}
+\end{figure}
+
+% ============================================================================
+\section{Architektura wdrożeniowa i podsumowanie realizacji celów}
+% ============================================================================
+
+Oprócz prototypu analitycznego w \textbf{Streamlit} (\texttt{ml/app.py}) wyposażonego w optyczne filtry inspekcyjne AOI (detekcja krawędzi, wzmocnienie mikrokontrastu, wyostrzenie), wdrożono trójwarstwowy system produkcyjny w \textbf{Docker Compose}:
+\begin{itemize}
+  \item \textbf{Mikroserwis ML (\texttt{ml/server.py}, FastAPI, port 8001):}
+  \begin{itemize}
+    \item realizuje politykę \emph{On-Demand Single Active Model} (automatyczne zwalnianie nieaktywnych wag i \texttt{gc.collect()}, zużycie RAM $< 450\text{ MB}$),
+    \item oraz emulację \emph{CPU Throttling} dla 5 profili sprzętowych (Stacja Robocza, Przemysłowy IPC, Jetson Nano, Raspberry Pi 4, 1-Core MCU).
+  \end{itemize}
+  \item \textbf{Backend DDD (\texttt{backend/}, FastAPI Netflix Dispatch, port 8000) + Frontend (\texttt{frontend/}, Next.js, port 3000):}
+  \begin{itemize}
+    \item rejestracja audytu inspekcji w bazie SQLite,
+    \item oraz symulator ciągłego strumienia produkcyjnego (\emph{Live Conveyor Stream}) testujący na żywo $1200$ odlewów w formacie Base64 z automatyczną weryfikacją \emph{Ground Truth} ($TP, TN, FP, FN$).
+  \end{itemize}
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.22}
+\begin{tabularx}{\textwidth}{@{}l c c >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Kryterium / Model} & \textbf{Cel projektu} & \textbf{Wynik końcowy} & \textbf{Syntetyczny wniosek wdrożeniowy} \\
+\midrule
+\textbf{ResNet18} ($\tau^*=0{,}197$) & Recall $\ge 0{,}98$ & \textbf{Rec: 100\%, Prec: 99,50\%} & \textbf{Lider jakościowy} ($F_1=0{,}9975$, $\text{FP}=3/600$, CPU $62{,}5\text{ ms}$) -- zalecany na stanowiska stacjonarne. \\
+\textbf{MobileNetV2} ($\tau^*=0{,}099$) & Precision $\ge 0{,}90$ & \textbf{Rec: 100\%, Prec: 98,20\%} & \textbf{Optimum Edge AI} ($F_1=0{,}9909$, wagi tylko $8{,}62\text{ MB}$, CPU $59{,}2\text{ ms}$) -- idealny dla Raspberry Pi / IPC. \\
+\textbf{Custom CNN} ($\tau^*=0{,}158$) & CPU $\le 100\text{ ms}$ & \textbf{Rec: 100\%, Prec: 97,72\%} & \textbf{Najszybszy baseline} (wagi $1{,}62\text{ MB}$, najniższa latencja CPU $34{,}5\text{ ms}$, tj. $29$ odlewów/s). \\
+\bottomrule
+\end{tabularx}
+\caption{Podsumowanie końcowe i rekomendacje wdrożeniowe.}
+\label{tab:summary_final}
+\end{table}
+
+\begin{thebibliography}{9}
+\small
+\setlength{\itemsep}{2pt}
+
+\bibitem{gupta2023}
+Gupta, R., Anand, V., Gupta, S., \& Koundal, D. (2023).
+\emph{Deep learning model for defect analysis in industry using casting images}.
+Expert Systems with Applications, 232, 120758.
+
+\bibitem{bolla2022}
+Bolla, B. K., Kingam, M., \& Ethiraj, S. (2022).
+\emph{Efficient Deep Learning Methods for Identification of Defective Casting Products}.
+arXiv preprint arXiv:2205.07118v1.
+
+\bibitem{shashwat2020}
+Shashwat, G.
+\emph{Casting product image data for quality inspection}.
+Kaggle Dataset.
+
+\end{thebibliography}
+
+% ============================================================================
+\vspace{4pt}
+\subsection*{A.1\quad AI Use Declaration (Deklaracja wykorzystania narzędzi AI)}
+% ============================================================================
+
+W celu zapewnienia pełnej przejrzystości oraz zachowania rzetelności akademickiej, poniższa tabela przedstawia wykaz narzędzi opartych na sztucznej inteligencji wykorzystanych pomocniczo podczas realizacji projektu i przygotowania niniejszego raportu (zgodnie z wytycznymi dotyczącymi odpowiedzialnego wykorzystania AI w pracach inżynierskich i naukowych).
+
+\begin{table}[H]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.28}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.3cm} >{\raggedright\arraybackslash}p{4.3cm} >{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{AI-Based Tool} \newline {\scriptsize (Narzędzie i wersja)} & \textbf{Use Case} \newline {\scriptsize (Przypadek użycia)} & \textbf{Scope} \newline {\scriptsize (Zakres zastosowania)} & \textbf{Remarks} \newline {\scriptsize (Uwagi i weryfikacja autorska)} \\
+\midrule
+\textbf{Perplexity AI} \newline (Pro Search) \newline Ostatni dostęp: \newline 10.11.2026 &
+Wyszukiwanie literatury przedmiotu oraz weryfikacja tła teoretycznego dla testów statystycznych ($5 \times 2\text{cv}$ Diettericha, korekta Nadeau-Bengio). &
+Sekcja 1 (tło branżowe AOI), Sekcja 4 (wzory testów hipotez) oraz dobór literatury. &
+Wszystkie publikacje referencyjne \cite{gupta2023, bolla2022, shashwat2020} oraz wzory matematyczne zostały samodzielnie zweryfikowane w oryginalnych źródłach. \\
+\midrule
+\textbf{Gemini 4 Argon} \newline (Google DeepMind) \newline Ostatni dostęp: \newline 10.11.2026 &
+Konsultacja dokumentacji PyTorch (rejestracja hooków gradientowych w Grad-CAM), diagnostyka błędów środowiskowych Docker oraz korekta składu typograficznego i tabel w \LaTeX{}. &
+Skrypt wizualizacji XAI (\texttt{ml/generate\_xai.py}), pliki konfiguracyjne oraz formatowanie dokumentu \texttt{raport\_projektowy.tex}. &
+Koncepcja rozwiązania, trening modeli, protokół walidacji, dobór progów $\tau^*$ oraz interpretacja wyników zostały zrealizowane i zweryfikowane przez autorów. \\
+\midrule
+\textbf{GitHub Copilot} \newline (IDE Autocomplete) \newline Ostatni dostęp: \newline 09.11.2026 &
+Uzupełnianie powtarzalnego kodu szablonowego (\emph{boilerplate}), adnotacji typów (\emph{type hints}) oraz konfiguracji stylów wykresów w \texttt{matplotlib}/\texttt{seaborn}. &
+Skrypty generowania wykresów (\texttt{ml/evaluate\_models.py}) oraz schematy Pydantic w mikroserwisie API. &
+Każda podpowiedź kodu podlegała ręcznemu przeglądowi (\emph{code review}) oraz weryfikacji poprawności obliczeń metryk na zbiorze walidacyjnym i testowym. \\
+\bottomrule
+\end{tabularx}
+\caption{AI Use Declaration -- zestawienie pomocniczego wykorzystania narzędzi AI w projekcie.}
+\label{tab:ai_declaration}
+\end{table}
+
+\end{document}
